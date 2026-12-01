@@ -43,6 +43,7 @@ import com.chamika.dashtune.Constants.LOG_TAG
 import com.chamika.dashtune.DashTuneSessionCallback.Companion.PLAYLIST_INDEX_PREF
 import com.chamika.dashtune.DashTuneSessionCallback.Companion.PLAYLIST_TRACK_POSITON_MS_PREF
 import com.chamika.dashtune.data.db.MediaCacheDao
+import com.chamika.dashtune.media.DolbyAudio
 import com.chamika.dashtune.media.MediaItemFactory.Companion.ROOT_ID
 import com.chamika.dashtune.media.MediaItemFactory.Companion.IS_AUDIOBOOK_KEY
 import dagger.hilt.android.AndroidEntryPoint
@@ -502,6 +503,10 @@ class DashTuneMusicService : MediaLibraryService() {
                         ?.mediaMetadata?.extras?.getBoolean(IS_AUDIOBOOK_KEY) == true
                 }
 
+                if (events.contains(Player.EVENT_TRACKS_CHANGED)) {
+                    markDolbyFormat(player)
+                }
+
                 if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) {
                     FirebaseUtils.safeSetCustomKey("is_playing", player.isPlaying)
                     if (player.isPlaying) {
@@ -952,7 +957,7 @@ class DashTuneMusicService : MediaLibraryService() {
 
                 val preferenceBitrate = prefs.getString("bitrate", "Direct stream")!!
                 val bitrate = if (preferenceBitrate == "Direct stream") null else preferenceBitrate.toIntOrNull()
-                val allowedContainers = listOf("flac", "mp3", "m4a", "aac", "ogg")
+                val allowedContainers = DolbyAudio.directPlayContainers(this@DashTuneMusicService)
 
                 var queued = 0
                 for (item in items) {
@@ -1030,6 +1035,27 @@ class DashTuneMusicService : MediaLibraryService() {
                 Log.w(LOG_TAG, "Failed to report audiobook progress", e)
             }
         }
+    }
+
+    /**
+     * Badges the playing item as Dolby Atmos or Dolby Audio once its audio track is known, so
+     * the host can show the format attribution. Only Dolby items are touched: every other track
+     * keeps the single metadata publish per transition that issue #24 depends on. The item's
+     * stream is unchanged, so the player swaps the metadata in place without re-preparing.
+     */
+    private fun markDolbyFormat(player: Player) {
+        val kind = DolbyAudio.kindOf(player.currentTracks)
+        if (kind == DolbyAudio.Kind.NONE) return
+        val item = player.currentMediaItem ?: return
+        if (DolbyAudio.isMarked(item.mediaMetadata.extras, kind)) return
+        Log.i(LOG_TAG, "Playing ${kind.name} on ${item.mediaId}")
+        FirebaseUtils.safeLog("Playing ${kind.name}")
+        val extras = DolbyAudio.formatExtras(this, item.mediaMetadata.extras, kind) ?: return
+        val metadata = item.mediaMetadata.buildUpon().setExtras(extras).build()
+        player.replaceMediaItem(
+            player.currentMediaItemIndex,
+            item.buildUpon().setMediaMetadata(metadata).build()
+        )
     }
 
     private fun logFormat(player: Player) {
