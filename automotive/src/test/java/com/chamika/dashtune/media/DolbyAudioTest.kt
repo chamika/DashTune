@@ -1,0 +1,169 @@
+package com.chamika.dashtune.media
+
+import android.content.Context
+import android.os.Bundle
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.Tracks
+import androidx.test.core.app.ApplicationProvider
+import com.chamika.dashtune.media.DolbyAudio.CODEC_AC3
+import com.chamika.dashtune.media.DolbyAudio.CODEC_AC4
+import com.chamika.dashtune.media.DolbyAudio.CODEC_EAC3
+import com.chamika.dashtune.media.DolbyAudio.KEY_CONTENT_FORMAT_TINTABLE_LARGE_ICON_URI
+import com.chamika.dashtune.media.DolbyAudio.KEY_CONTENT_FORMAT_TINTABLE_SMALL_ICON_URI
+import com.chamika.dashtune.media.DolbyAudio.KEY_IMMERSIVE_AUDIO
+import com.chamika.dashtune.media.DolbyAudio.Kind
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class DolbyAudioTest {
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+
+    @After
+    fun tearDown() {
+        DolbyAudio.resetForTest()
+    }
+
+    // --- directPlayContainers ---
+
+    @Test
+    fun `a car with no Dolby support has Jellyfin convert Dolby audio in MP4 files`() {
+        assertEquals(
+            listOf("flac", "mp3", "m4a|-eac3|ac3|ac4", "aac", "ogg"),
+            DolbyAudio.directPlayContainers(emptySet())
+        )
+    }
+
+    @Test
+    fun `a car that plays every Dolby codec gets the request it always had`() {
+        assertEquals(
+            listOf("flac", "mp3", "m4a", "aac", "ogg"),
+            DolbyAudio.directPlayContainers(setOf(CODEC_EAC3, CODEC_AC3, CODEC_AC4))
+        )
+    }
+
+    @Test
+    fun `only the codecs the car cannot play are excluded`() {
+        assertEquals(
+            listOf("flac", "mp3", "m4a|-ac4", "aac", "ogg"),
+            DolbyAudio.directPlayContainers(setOf(CODEC_EAC3, CODEC_AC3))
+        )
+    }
+
+    @Test
+    fun `no entry contains a comma, which Jellyfin would split into separate containers`() {
+        DolbyAudio.directPlayContainers(emptySet()).forEach {
+            assertFalse(it, it.contains(','))
+        }
+    }
+
+    @Test
+    fun `the context overload uses the detected support`() {
+        DolbyAudio.resetForTest(setOf(CODEC_EAC3))
+        assertEquals(
+            listOf("flac", "mp3", "m4a|-ac3|ac4", "aac", "ogg"),
+            DolbyAudio.directPlayContainers(context)
+        )
+    }
+
+    @Test
+    fun `detection runs without throwing and is cached`() {
+        val first = DolbyAudio.supportedCodecs(context)
+        assertSame(first, DolbyAudio.supportedCodecs(context))
+    }
+
+    // --- kindOf ---
+
+    @Test
+    fun `E-AC-3 JOC is Atmos`() {
+        assertEquals(Kind.ATMOS, DolbyAudio.kindOf(format(MimeTypes.AUDIO_E_AC3_JOC)))
+    }
+
+    @Test
+    fun `other Dolby formats are Dolby Audio`() {
+        assertEquals(Kind.DOLBY_AUDIO, DolbyAudio.kindOf(format(MimeTypes.AUDIO_E_AC3)))
+        assertEquals(Kind.DOLBY_AUDIO, DolbyAudio.kindOf(format(MimeTypes.AUDIO_AC3)))
+        assertEquals(Kind.DOLBY_AUDIO, DolbyAudio.kindOf(format(MimeTypes.AUDIO_AC4)))
+    }
+
+    @Test
+    fun `everything else is not Dolby`() {
+        assertEquals(Kind.NONE, DolbyAudio.kindOf(format(MimeTypes.AUDIO_AAC)))
+        assertEquals(Kind.NONE, DolbyAudio.kindOf(format(MimeTypes.AUDIO_MPEG)))
+        assertEquals(Kind.NONE, DolbyAudio.kindOf(format(MimeTypes.AUDIO_FLAC)))
+    }
+
+    @Test
+    fun `kindOf tracks reads the selected audio track`() {
+        val tracks = Tracks(
+            listOf(
+                group(format(MimeTypes.AUDIO_AAC), selected = false),
+                group(format(MimeTypes.AUDIO_E_AC3_JOC), selected = true),
+            )
+        )
+        assertEquals(Kind.ATMOS, DolbyAudio.kindOf(tracks))
+    }
+
+    @Test
+    fun `kindOf tracks is none when nothing is selected`() {
+        val tracks = Tracks(listOf(group(format(MimeTypes.AUDIO_E_AC3_JOC), selected = false)))
+        assertEquals(Kind.NONE, DolbyAudio.kindOf(tracks))
+        assertEquals(Kind.NONE, DolbyAudio.kindOf(Tracks.EMPTY))
+    }
+
+    // --- formatExtras / isMarked ---
+
+    @Test
+    fun `Atmos sets the immersive flag and keeps the item's own extras`() {
+        val base = Bundle().apply { putBoolean(MediaItemFactory.IS_AUDIOBOOK_KEY, true) }
+
+        val extras = DolbyAudio.formatExtras(context, base, Kind.ATMOS)
+
+        assertNotNull(extras)
+        assertEquals(1L, extras!!.getLong(KEY_IMMERSIVE_AUDIO))
+        assertTrue(extras.getBoolean(MediaItemFactory.IS_AUDIOBOOK_KEY))
+        assertFalse("the item's bundle must not be mutated", base.containsKey(KEY_IMMERSIVE_AUDIO))
+        assertTrue(DolbyAudio.isMarked(extras, Kind.ATMOS))
+    }
+
+    @Test
+    fun `logos are left out while the app does not ship Dolby's drawables`() {
+        val extras = DolbyAudio.formatExtras(context, null, Kind.ATMOS)!!
+        assertFalse(extras.containsKey(KEY_CONTENT_FORMAT_TINTABLE_LARGE_ICON_URI))
+        assertFalse(extras.containsKey(KEY_CONTENT_FORMAT_TINTABLE_SMALL_ICON_URI))
+    }
+
+    @Test
+    fun `Dolby Audio with no logos has nothing to add`() {
+        assertNull(DolbyAudio.formatExtras(context, Bundle(), Kind.DOLBY_AUDIO))
+    }
+
+    @Test
+    fun `a plain item is not marked as Atmos`() {
+        assertFalse(DolbyAudio.isMarked(Bundle(), Kind.ATMOS))
+        assertFalse(DolbyAudio.isMarked(null, Kind.ATMOS))
+        assertTrue(DolbyAudio.isMarked(null, Kind.NONE))
+    }
+
+    private fun format(mimeType: String): Format =
+        Format.Builder().setSampleMimeType(mimeType).build()
+
+    private fun group(format: Format, selected: Boolean) = Tracks.Group(
+        TrackGroup(format),
+        /* adaptiveSupported= */ false,
+        intArrayOf(C.FORMAT_HANDLED),
+        booleanArrayOf(selected)
+    )
+}
