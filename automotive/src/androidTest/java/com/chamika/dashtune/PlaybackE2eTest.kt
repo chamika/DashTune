@@ -19,6 +19,7 @@ import com.chamika.dashtune.support.DashTuneE2eRule
 import com.chamika.dashtune.support.awaitCondition
 import com.chamika.dashtune.support.childrenOf
 import com.chamika.dashtune.support.onMain
+import com.chamika.dashtune.media.DolbyAudio
 import com.chamika.dashtune.media.MediaItemFactory.Companion.FAVOURITES
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -215,9 +216,13 @@ class PlaybackE2eTest {
                 "no stream request for $trackId; server saw ${dashTune.server.unhandledPaths()}"
             )
 
+        // The list depends on the head unit's Dolby decoders: the reference emulator has none,
+        // so the m4a entry excludes them ("m4a|-eac3|ac3|ac4"). What matters here is that the
+        // '|' entry survives URL encoding and reaches the server as one value.
+        val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals(
             "containers are sent as repeated keys, not a comma-joined value",
-            listOf("flac", "mp3", "m4a", "aac", "ogg"),
+            DolbyAudio.directPlayContainers(DolbyAudio.supportedCodecs(context)),
             stream.queryValues("container")
         )
         assertEquals("mp3", stream.query("audioCodec"))
