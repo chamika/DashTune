@@ -15,6 +15,7 @@ import io.mockk.mockk
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import com.chamika.dashtune.media.MediaItemFactory.Companion.IS_AUDIOBOOK_KEY
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -374,5 +375,45 @@ class DashTuneMusicServiceTest {
         assertTrue(DashTuneMusicService.isCallInProgress(AudioManager.MODE_IN_COMMUNICATION))
         assertTrue(DashTuneMusicService.isCallInProgress(AudioManager.MODE_RINGTONE))
         assertFalse(DashTuneMusicService.isCallInProgress(AudioManager.MODE_NORMAL))
+    }
+
+    @Test
+    fun `the watchdog waits while an assistant is answering instead of cutting it off`() {
+        val wait = DashTuneMusicService.focusRecoveryWait(
+            callInProgress = false, voiceInteraction = true,
+            lossAgeMs = DashTuneMusicService.FOCUS_RECOVERY_DELAY_MS,
+        )
+        assertEquals(DashTuneMusicService.VOICE_RECHECK_DELAY_MS, wait)
+    }
+
+    @Test
+    fun `the watchdog stops waiting on an assistant after the cap`() {
+        // An idle assistant player that was never released must not turn the freeze fix off.
+        assertNull(
+            DashTuneMusicService.focusRecoveryWait(
+                callInProgress = false, voiceInteraction = true,
+                lossAgeMs = DashTuneMusicService.VOICE_MAX_WAIT_MS,
+            )
+        )
+    }
+
+    @Test
+    fun `the watchdog waits out a call however long it lasts`() {
+        assertEquals(
+            DashTuneMusicService.FOCUS_RECOVERY_DELAY_MS,
+            DashTuneMusicService.focusRecoveryWait(
+                callInProgress = true, voiceInteraction = false, lossAgeMs = 30 * 60_000L,
+            )
+        )
+    }
+
+    @Test
+    fun `the watchdog recovers a stuck loss when nothing else is using audio`() {
+        assertNull(
+            DashTuneMusicService.focusRecoveryWait(
+                callInProgress = false, voiceInteraction = false,
+                lossAgeMs = DashTuneMusicService.FOCUS_RECOVERY_DELAY_MS,
+            )
+        )
     }
 }
