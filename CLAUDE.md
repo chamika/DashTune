@@ -273,6 +273,11 @@ automotive/src/main/java/com/chamika/dashtune/
   `FocusDenialRetry.recoverFocus`, which, if refused (a call the mode check missed, an
   assistant), asks again every 5s for up to 15 min. Only a call or assistant can refuse media
   focus, so this never takes focus from another media app. Verify on the car with a call >10s.
+- The watchdog also waits while an assistant is mid-conversation (`VoiceInteraction`: another
+  app's `USAGE_ASSISTANT` player, or a non-hotword mic capture), checking every 2s for up to 60s
+  from the loss. On the XC40 a media focus request is *granted* over Gemini/Assistant, so asking
+  8s into a long answer cut it off and resumed the song. The 60s cap is there because an idle
+  assistant player can linger; the slow 5s retries hold off on the same check.
 - After a process death mid-listen (no crash, no `onDestroy`; seen in the car after a network
   flap), the service logs the `ApplicationExitInfo` reason (`last_exit_reason` key) and, if the
   exit was not intentional and it was playing within 5 min (`last_playing_at`), puts the saved

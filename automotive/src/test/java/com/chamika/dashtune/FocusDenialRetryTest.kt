@@ -29,13 +29,16 @@ class FocusDenialRetryTest {
     private lateinit var player: Player
     private lateinit var retry: FocusDenialRetry
     private var nowMs = 1_000L
+    private var assistantActive = false
 
     @Before
     fun setUp() {
         player = mockk(relaxed = true)
         every { player.playWhenReady } returns false
         every { player.mediaItemCount } returns 3
-        retry = FocusDenialRetry(player, Handler(Looper.getMainLooper())) { nowMs }
+        retry = FocusDenialRetry(
+            player, Handler(Looper.getMainLooper()), clock = { nowMs }, holdOff = { assistantActive },
+        )
     }
 
     /** What ExoPlayer reports when the focus request inside play() is refused. */
@@ -201,6 +204,43 @@ class FocusDenialRetryTest {
         advance(FocusDenialRetry.SLOW_RETRY_DELAY_MS * 3)
 
         verify(exactly = 0) { player.play() }
+    }
+
+    @Test
+    fun `slow retries hold off while an assistant is answering`() {
+        carRefusesFocus()
+        retry.recoverFocus()
+
+        assistantActive = true
+        repeat(5) { advance(FocusDenialRetry.SLOW_RETRY_DELAY_MS) }
+        verify(exactly = 0) { player.play() }
+
+        assistantActive = false
+        advance(FocusDenialRetry.SLOW_RETRY_DELAY_MS)
+        verify(exactly = 1) { player.play() }
+    }
+
+    @Test
+    fun `holding off for an assistant still ends with the slow retry window`() {
+        carRefusesFocus()
+        retry.recoverFocus()
+
+        assistantActive = true
+        val attempts = (FocusDenialRetry.SLOW_RETRY_WINDOW_MS / FocusDenialRetry.SLOW_RETRY_DELAY_MS).toInt()
+        repeat(attempts + 2) { advance(FocusDenialRetry.SLOW_RETRY_DELAY_MS) }
+        assistantActive = false
+        repeat(5) { advance(FocusDenialRetry.SLOW_RETRY_DELAY_MS) }
+
+        verify(exactly = 0) { player.play() }
+    }
+
+    @Test
+    fun `an assistant does not hold off the quick retries after a tap`() {
+        assistantActive = true
+        playRefused()
+        advance(FocusDenialRetry.RETRY_DELAY_MS)
+
+        verify(exactly = 1) { player.play() }
     }
 
     @Test
