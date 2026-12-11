@@ -94,6 +94,7 @@ automotive/src/main/java/com/chamika/dashtune/
 ├── di/
 │   └── DashTuneModule.kt           # Hilt module (Jellyfin SDK, AccountManager, Room)
 ├── media/
+│   ├── DolbyAudio.kt               # Dolby codec support, stream containers, Atmos badge
 │   ├── JellyfinMediaTree.kt        # Browsable media tree with Guava cache
 │   └── MediaItemFactory.kt         # Converts Jellyfin DTOs to Media3 MediaItems
 ├── signin/
@@ -147,6 +148,22 @@ automotive/src/main/java/com/chamika/dashtune/
 - ExoPlayer `CacheDataSource` wraps HTTP requests with disk cache (LRU eviction)
 - Cache size configurable: 100MB - 2GB (default 200MB)
 - On track change, prefetches next 5 tracks via `DownloadManager`
+- Streams direct-play `flac, mp3, m4a, aac, ogg`; Jellyfin converts the rest to MP3. Jellyfin
+  reports every MP4-family file (.m4a/.m4b/.mp4) as `mov,mp4,m4a,3gp,3g2,mj2`, so the `m4a`
+  entry matches them whatever the codec. `DolbyAudio` checks once per process which Dolby
+  codecs the car can play (ExoPlayer pass-through or a MediaCodec decoder) and, for the rest,
+  sends `m4a|-eac3|ac3|ac4` (`|` within an entry, since Jellyfin splits on commas) so Jellyfin
+  converts them. When the playing track is E-AC-3 JOC *and* the car can play JOC, the service adds
+  `KEY_IMMERSIVE_AUDIO` to its metadata (Dolby Atmos badge); on a car that only plays plain
+  E-AC-3 the Atmos objects are dropped, so it is badged Dolby Audio instead (`badgeKind`); Dolby's logo drawables (`dlb_atms_horz`,
+  `dlb_audio_horz`, `dlb_dd_glyph`) are used if present in res/drawable, and are not in the
+  repo. Never verified on Atmos hardware (issue #34: a Polestar 3 tester). Crashlytics keys:
+  `dolby_support` gives pass-through/decoder per format with Atmos (`eac3-joc`) separate from
+  plain `eac3`, since a car that can only decode E-AC-3 plays the files but drops the Atmos
+  objects. `DolbyPlaybackDiagnostics` records how each Dolby track actually played (input
+  format → pass-through or "decoded to PCM") as `dolby_playing`, plus one `DolbyPlaybackReport`
+  non-fatal per distinct summary per process: keys reach Crashlytics only with an event, and
+  the tester's car never crashes. It uploads on the next app start.
 - Cached audio is keyed by the track id (`customCacheKey` on the `MediaItem` and every
   `DownloadRequest`), not the stream URL, so a cached copy plays whatever the bitrate or host
   in the URL. Favourites share the LRU cache, so a `COMPLETED` favourite is re-queued when its

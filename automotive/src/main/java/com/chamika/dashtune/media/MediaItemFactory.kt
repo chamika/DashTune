@@ -718,10 +718,9 @@ class MediaItemFactory(
 
         val bitrate = if (preferenceBitrate == "Direct stream") null else preferenceBitrate.toIntOrNull()
 
-        val allowedContainers = listOf("flac", "mp3", "m4a", "aac", "ogg")
         return jellyfinApi.universalAudioApi.getUniversalAudioStreamUrl(
             mediaId.toUUID(),
-            container = allowedContainers,
+            container = DolbyAudio.directPlayContainers(context),
             audioBitRate = bitrate,
             maxStreamingBitrate = bitrate,
             transcodingContainer = "mp3",

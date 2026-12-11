@@ -89,6 +89,48 @@ class MediaItemFactoryExtendedTest {
     }
 
     @Test
+    fun `streamingUri has Jellyfin convert Dolby audio the car cannot play`() {
+        DolbyAudio.resetForTest(emptySet())
+        try {
+            factory.streamingUri("12345678-1234-1234-1234-123456789abc")
+
+            io.mockk.verify {
+                mockUniversalAudioApi.getUniversalAudioStreamUrl(
+                    any(),
+                    container = eq(listOf("flac", "mp3", "m4a|-eac3|ac3|ac4", "aac", "ogg")),
+                    audioBitRate = any(),
+                    maxStreamingBitrate = any(),
+                    transcodingContainer = eq("mp3"),
+                    audioCodec = eq("mp3"),
+                )
+            }
+        } finally {
+            DolbyAudio.resetForTest()
+        }
+    }
+
+    @Test
+    fun `streamingUri sends Dolby audio as is to a car that plays it`() {
+        DolbyAudio.resetForTest(setOf(DolbyAudio.CODEC_EAC3, DolbyAudio.CODEC_AC3, DolbyAudio.CODEC_AC4))
+        try {
+            factory.streamingUri("12345678-1234-1234-1234-123456789abc")
+
+            io.mockk.verify {
+                mockUniversalAudioApi.getUniversalAudioStreamUrl(
+                    any(),
+                    container = eq(listOf("flac", "mp3", "m4a", "aac", "ogg")),
+                    audioBitRate = any(),
+                    maxStreamingBitrate = any(),
+                    transcodingContainer = any(),
+                    audioCodec = any(),
+                )
+            }
+        } finally {
+            DolbyAudio.resetForTest()
+        }
+    }
+
+    @Test
     fun `streamingUri passes null bitrate when preference is Direct stream`() {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
             .putString("bitrate", "Direct stream")
