@@ -24,12 +24,15 @@ import com.chamika.dashtune.Constants.LOG_TAG
  * is simply still going: asking again gives focus up, the car refuses it for the call, and no
  * GAIN follows when the call ends. So a refusal after a recovery is asked again slowly for as
  * long as a call might last. Only a call or an assistant can refuse media focus (another media
- * app would lose it to us), so these slow attempts cannot fight the radio.
+ * app would lose it to us), so these slow attempts cannot fight the radio. They can cut off an
+ * assistant, though: on the car a media request is granted over it. So a slow attempt is put off
+ * while [holdOff] says an assistant is in a conversation.
  */
 class FocusDenialRetry(
     private val player: Player,
     private val handler: Handler,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
+    private val holdOff: () -> Boolean = { false },
 ) : Player.Listener {
 
     companion object {
@@ -64,6 +67,15 @@ class FocusDenialRetry(
     }
 
     private val retry = Runnable {
+        val slowSince = slowSinceMs
+        if (slowSince != null && holdOff()) {
+            if (clock() - slowSince < SLOW_RETRY_WINDOW_MS) {
+                scheduleRetry(SLOW_RETRY_DELAY_MS)
+            } else {
+                slowSinceMs = null
+            }
+            return@Runnable
+        }
         if (!player.playWhenReady && player.mediaItemCount > 0) {
             Log.w(LOG_TAG, "Audio focus was refused; asking again ($retries/$MAX_RETRIES)")
             retrying = true
@@ -99,7 +111,7 @@ class FocusDenialRetry(
         if (slowSince != null) {
             if (clock() - slowSince < SLOW_RETRY_WINDOW_MS) {
                 FirebaseUtils.safeLog("Audio focus refused after recovery; asking again in ${SLOW_RETRY_DELAY_MS}ms")
-                handler.postDelayed(retry, SLOW_RETRY_DELAY_MS)
+                scheduleRetry(SLOW_RETRY_DELAY_MS)
             } else {
                 Log.w(LOG_TAG, "Audio focus still refused ${SLOW_RETRY_WINDOW_MS}ms after recovery; giving up")
                 slowSinceMs = null
@@ -109,7 +121,7 @@ class FocusDenialRetry(
         if (retries < MAX_RETRIES) {
             retries++
             FirebaseUtils.safeLog("Audio focus refused at play; retry $retries scheduled")
-            handler.postDelayed(retry, RETRY_DELAY_MS)
+            scheduleRetry(RETRY_DELAY_MS)
         } else {
             Log.w(LOG_TAG, "Audio focus still refused after $MAX_RETRIES attempts; giving up")
         }
@@ -121,6 +133,11 @@ class FocusDenialRetry(
             slowSinceMs = null
             handler.removeCallbacks(retry)
         }
+    }
+
+    private fun scheduleRetry(delayMs: Long) {
+        handler.removeCallbacks(retry)
+        handler.postDelayed(retry, delayMs)
     }
 
     fun release() {

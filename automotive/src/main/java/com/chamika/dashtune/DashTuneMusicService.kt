@@ -11,6 +11,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.annotation.OptIn
@@ -94,6 +95,33 @@ class DashTuneMusicService : MediaLibraryService() {
          * app grabs focus).
          */
         internal const val FOCUS_RECOVERY_DELAY_MS = 8_000L
+
+        /**
+         * While an assistant is mid-conversation ([VoiceInteraction]), how often the watchdog looks
+         * again, and how long after the loss began it stops waiting and recovers anyway. A Gemini
+         * answer easily runs past [FOCUS_RECOVERY_DELAY_MS]; the cap keeps an idle assistant player
+         * that was never released from turning the freeze fix off.
+         */
+        internal const val VOICE_RECHECK_DELAY_MS = 2_000L
+        internal const val VOICE_MAX_WAIT_MS = 60_000L
+
+        /**
+         * What the focus watchdog does when it fires [lossAgeMs] into a transient focus loss: the
+         * delay before it looks again, or null to re-request focus now.
+         *
+         * A call is waited out for as long as it lasts (asking during it gives our focus up for
+         * a refusal). An assistant conversation is waited out up to [VOICE_MAX_WAIT_MS]: asking
+         * during it is granted on the car and cuts the assistant off mid-answer.
+         */
+        internal fun focusRecoveryWait(
+            callInProgress: Boolean,
+            voiceInteraction: Boolean,
+            lossAgeMs: Long,
+        ): Long? = when {
+            callInProgress -> FOCUS_RECOVERY_DELAY_MS
+            voiceInteraction && lossAgeMs < VOICE_MAX_WAIT_MS -> VOICE_RECHECK_DELAY_MS
+            else -> null
+        }
 
         /**
          * Delay between retries of the current item after a transient network playback error.
@@ -243,6 +271,8 @@ class DashTuneMusicService : MediaLibraryService() {
     private lateinit var reporter: PlaybackReporter
     private lateinit var playerListener: Player.Listener
     private lateinit var focusRecovery: Runnable
+    /** When the current transient focus loss began ([SystemClock.elapsedRealtime]). */
+    private var transientLossSinceMs = 0L
     private lateinit var networkErrorRetry: Runnable
     private lateinit var audioTrackRetry: Runnable
     private var networkErrorRetries = 0
@@ -371,6 +401,7 @@ class DashTuneMusicService : MediaLibraryService() {
                 handler.removeCallbacks(focusRecovery)
                 if (reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
                     // Arm the watchdog: if focus is never returned, focusRecovery re-requests it.
+                    transientLossSinceMs = SystemClock.elapsedRealtime()
                     handler.postDelayed(focusRecovery, FOCUS_RECOVERY_DELAY_MS)
                 }
             }
@@ -534,7 +565,7 @@ class DashTuneMusicService : MediaLibraryService() {
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
         player.addListener(playerListener)
-        focusDenialRetry = FocusDenialRetry(player, handler)
+        focusDenialRetry = FocusDenialRetry(player, handler, holdOff = { VoiceInteraction.isActive(audioManager) })
         player.addListener(focusDenialRetry)
 
         // Restore saved shuffle and repeat states
@@ -582,12 +613,21 @@ class DashTuneMusicService : MediaLibraryService() {
             if (p.playWhenReady &&
                 p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
             ) {
-                // A call holds focus legitimately, and asking during it gives our focus up for
-                // a refusal: no GAIN would follow when it ends. Look again later instead.
-                if (isCallInProgress(audioManager.mode)) {
-                    Log.i(LOG_TAG, "Transient focus loss during a call; checking again later")
-                    handler.postDelayed(focusRecovery, FOCUS_RECOVERY_DELAY_MS)
+                // A call or an assistant answering holds focus legitimately. Asking during a
+                // call gives our focus up for a refusal (no GAIN follows when it ends); asking
+                // during an assistant answer is granted and cuts it off. Look again later instead.
+                val callInProgress = isCallInProgress(audioManager.mode)
+                val voiceInteraction = !callInProgress && VoiceInteraction.isActive(audioManager)
+                val lossAgeMs = SystemClock.elapsedRealtime() - transientLossSinceMs
+                val wait = focusRecoveryWait(callInProgress, voiceInteraction, lossAgeMs)
+                if (wait != null) {
+                    val what = if (callInProgress) "a call" else "an assistant conversation"
+                    Log.i(LOG_TAG, "Transient focus loss during $what; checking again in ${wait}ms")
+                    handler.postDelayed(focusRecovery, wait)
                     return@Runnable
+                }
+                if (voiceInteraction) {
+                    FirebaseUtils.safeLog("Assistant still active after ${lossAgeMs}ms; recovering focus anyway")
                 }
                 Log.w(LOG_TAG, "Audio focus stuck in transient loss; re-requesting focus")
                 FirebaseUtils.safeLog("Audio focus recovery: re-requesting focus")
