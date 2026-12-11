@@ -157,6 +157,66 @@ class DolbyAudioTest {
         assertTrue(DolbyAudio.isMarked(null, Kind.NONE))
     }
 
+    // --- capability detail ---
+
+    private val none = DolbyAudio.FormatSupport(passthrough = false, decoder = false)
+
+    @Test
+    fun `Atmos support alone lets E-AC-3 through`() {
+        val detail = mapOf(
+            "eac3-joc" to DolbyAudio.FormatSupport(passthrough = true, decoder = false),
+            "eac3" to none, "ac3" to none, "ac4" to none,
+        )
+        assertEquals(setOf(CODEC_EAC3), DolbyAudio.codecsFrom(detail))
+    }
+
+    @Test
+    fun `a plain E-AC-3 decoder also lets E-AC-3 through`() {
+        val detail = mapOf(
+            "eac3-joc" to none,
+            "eac3" to DolbyAudio.FormatSupport(passthrough = false, decoder = true),
+            "ac3" to DolbyAudio.FormatSupport(passthrough = false, decoder = true),
+            "ac4" to none,
+        )
+        assertEquals(setOf(CODEC_EAC3, CODEC_AC3), DolbyAudio.codecsFrom(detail))
+    }
+
+    @Test
+    fun `the support key keeps Atmos apart from plain E-AC-3`() {
+        val detail = linkedMapOf(
+            "eac3-joc" to none,
+            "eac3" to DolbyAudio.FormatSupport(passthrough = true, decoder = true),
+            "ac3" to DolbyAudio.FormatSupport(passthrough = false, decoder = true),
+            "ac4" to none,
+        )
+        assertEquals(
+            "eac3-joc=none eac3=passthrough+decoder ac3=decoder ac4=none",
+            DolbyAudio.describe(detail)
+        )
+    }
+
+    // --- playback summary ---
+
+    @Test
+    fun `an Atmos bitstream sent to the amplifier is reported as passthrough`() {
+        val format = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_E_AC3_JOC).setChannelCount(6).setSampleRate(48000).build()
+        assertEquals(
+            "audio/eac3-joc 6ch 48000Hz -> passthrough E-AC-3 JOC",
+            DolbyAudio.playbackSummary(format, C.ENCODING_E_AC3_JOC, android.media.AudioFormat.CHANNEL_OUT_STEREO)
+        )
+    }
+
+    @Test
+    fun `a decoded track is reported as PCM with its channel count`() {
+        val format = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_E_AC3).setChannelCount(6).setSampleRate(48000).build()
+        assertEquals(
+            "audio/eac3 6ch 48000Hz -> decoded to PCM 6ch",
+            DolbyAudio.playbackSummary(format, C.ENCODING_PCM_16BIT, android.media.AudioFormat.CHANNEL_OUT_5POINT1)
+        )
+    }
+
     private fun format(mimeType: String): Format =
         Format.Builder().setSampleMimeType(mimeType).build()
 

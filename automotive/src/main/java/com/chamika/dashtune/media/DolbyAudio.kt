@@ -78,15 +78,21 @@ object DolbyAudio {
     fun supportedCodecs(context: Context): Set<String> {
         cachedSupport?.let { return it }
         val support = try {
-            detect(context.applicationContext)
+            val detail = detect(context.applicationContext)
+            // Only a tester's car can exercise this, so its answer goes into every crash report.
+            // Atmos (JOC) is kept apart from plain E-AC-3: a car that can only decode E-AC-3
+            // plays the same files, but drops the Atmos objects on the way.
+            val described = describe(detail)
+            Log.i(LOG_TAG, "Dolby support on this car: $described")
+            FirebaseUtils.safeSetCustomKey("dolby_support", described)
+            codecsFrom(detail)
         } catch (e: Exception) {
             // A failed query must not break browsing; assume no Dolby support, which only
             // means Jellyfin converts these files as it did before.
             Log.w(LOG_TAG, "Dolby capability check failed", e)
+            FirebaseUtils.safeSetCustomKey("dolby_support", "check failed: ${e.javaClass.simpleName}")
             emptySet()
         }
-        Log.i(LOG_TAG, "Dolby codecs playable on this car: ${support.ifEmpty { "none" }}")
-        // Only a tester's car can exercise this, so its answer goes into every crash report.
         FirebaseUtils.safeSetCustomKey("dolby_codecs", support.sorted().joinToString(",").ifEmpty { "none" })
         cachedSupport = support
         return support
@@ -97,25 +103,81 @@ object DolbyAudio {
         cachedSupport = support
     }
 
-    private fun detect(context: Context): Set<String> {
+    /** How the car can play one Dolby format: handed to the amplifier, decoded, both or neither. */
+    data class FormatSupport(val passthrough: Boolean, val decoder: Boolean) {
+        val playable: Boolean get() = passthrough || decoder
+
+        override fun toString(): String = when {
+            passthrough && decoder -> "passthrough+decoder"
+            passthrough -> "passthrough"
+            decoder -> "decoder"
+            else -> "none"
+        }
+    }
+
+    private const val FORMAT_EAC3_JOC = "eac3-joc"
+    private const val FORMAT_EAC3 = "eac3"
+    private const val FORMAT_AC3 = "ac3"
+    private const val FORMAT_AC4 = "ac4"
+
+    private fun detect(context: Context): Map<String, FormatSupport> {
         val attributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
         val passthrough = AudioCapabilities.getCapabilities(context, attributes, null)
 
-        fun playable(encoding: Int, mimeType: String) =
-            passthrough.supportsEncoding(encoding) || hasDecoder(mimeType)
+        fun support(encoding: Int, mimeType: String) =
+            FormatSupport(passthrough.supportsEncoding(encoding), hasDecoder(mimeType))
 
+        return linkedMapOf(
+            FORMAT_EAC3_JOC to support(C.ENCODING_E_AC3_JOC, MimeTypes.AUDIO_E_AC3_JOC),
+            FORMAT_EAC3 to support(C.ENCODING_E_AC3, MimeTypes.AUDIO_E_AC3),
+            FORMAT_AC3 to support(C.ENCODING_AC3, MimeTypes.AUDIO_AC3),
+            FORMAT_AC4 to support(C.ENCODING_AC4, MimeTypes.AUDIO_AC4),
+        )
+    }
+
+    /** The Jellyfin codecs to let through, from the per-format answer of [detect]. */
+    @VisibleForTesting
+    fun codecsFrom(detail: Map<String, FormatSupport>): Set<String> {
+        fun playable(format: String) = detail[format]?.playable == true
         val supported = mutableSetOf<String>()
-        if (playable(C.ENCODING_E_AC3_JOC, MimeTypes.AUDIO_E_AC3_JOC) ||
-            playable(C.ENCODING_E_AC3, MimeTypes.AUDIO_E_AC3)
-        ) {
-            supported += CODEC_EAC3
-        }
-        if (playable(C.ENCODING_AC3, MimeTypes.AUDIO_AC3)) supported += CODEC_AC3
-        if (playable(C.ENCODING_AC4, MimeTypes.AUDIO_AC4)) supported += CODEC_AC4
+        // Jellyfin names both plain and Atmos E-AC-3 "eac3", so either one lets it through.
+        if (playable(FORMAT_EAC3_JOC) || playable(FORMAT_EAC3)) supported += CODEC_EAC3
+        if (playable(FORMAT_AC3)) supported += CODEC_AC3
+        if (playable(FORMAT_AC4)) supported += CODEC_AC4
         return supported
+    }
+
+    /** e.g. "eac3-joc=passthrough eac3=passthrough+decoder ac3=decoder ac4=none". */
+    @VisibleForTesting
+    fun describe(detail: Map<String, FormatSupport>): String =
+        detail.entries.joinToString(" ") { (format, support) -> "$format=$support" }
+
+    /** How an opened AudioTrack carries [encoding]: as a Dolby bitstream, or decoded PCM. */
+    fun outputPath(encoding: Int): String = when (encoding) {
+        C.ENCODING_E_AC3_JOC -> "passthrough E-AC-3 JOC"
+        C.ENCODING_E_AC3 -> "passthrough E-AC-3"
+        C.ENCODING_AC3 -> "passthrough AC-3"
+        C.ENCODING_AC4 -> "passthrough AC-4"
+        else -> "decoded to PCM"
+    }
+
+    /**
+     * One line on how a Dolby track reached the speakers, e.g.
+     * "audio/eac3-joc 6ch 48000Hz -> passthrough E-AC-3 JOC" or "audio/eac3 6ch 48000Hz ->
+     * decoded to PCM 6ch". The output channel count matters only for PCM: a pass-through track's
+     * channel mask says nothing about what the amplifier renders.
+     */
+    fun playbackSummary(format: Format, encoding: Int, channelConfig: Int): String {
+        val input = "${format.sampleMimeType} ${format.channelCount}ch ${format.sampleRate}Hz"
+        val output = outputPath(encoding)
+        return if (output == "decoded to PCM") {
+            "$input -> $output ${Integer.bitCount(channelConfig)}ch"
+        } else {
+            "$input -> $output"
+        }
     }
 
     private fun hasDecoder(mimeType: String): Boolean = try {

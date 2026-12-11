@@ -44,6 +44,7 @@ import com.chamika.dashtune.DashTuneSessionCallback.Companion.PLAYLIST_INDEX_PRE
 import com.chamika.dashtune.DashTuneSessionCallback.Companion.PLAYLIST_TRACK_POSITON_MS_PREF
 import com.chamika.dashtune.data.db.MediaCacheDao
 import com.chamika.dashtune.media.DolbyAudio
+import com.chamika.dashtune.media.DolbyPlaybackDiagnostics
 import com.chamika.dashtune.media.MediaItemFactory.Companion.ROOT_ID
 import com.chamika.dashtune.media.MediaItemFactory.Companion.IS_AUDIOBOOK_KEY
 import dagger.hilt.android.AndroidEntryPoint
@@ -570,6 +571,7 @@ class DashTuneMusicService : MediaLibraryService() {
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
         player.addListener(playerListener)
+        player.addAnalyticsListener(DolbyPlaybackDiagnostics { player.audioFormat })
         focusDenialRetry = FocusDenialRetry(player, handler, holdOff = { VoiceInteraction.isActive(audioManager) })
         player.addListener(focusDenialRetry)
 
