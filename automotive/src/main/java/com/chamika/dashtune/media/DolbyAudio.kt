@@ -70,6 +70,10 @@ object DolbyAudio {
     @Volatile
     private var cachedSupport: Set<String>? = null
 
+    /** Whether the car can render Atmos (E-AC-3 JOC) itself, set alongside [cachedSupport]. */
+    @Volatile
+    private var cachedAtmos: Boolean? = null
+
     /**
      * The Jellyfin codec names of the Dolby formats this car can play, by pass-through or a
      * decoder. Queried once per process: the answer is a property of the head unit, and the
@@ -85,12 +89,14 @@ object DolbyAudio {
             val described = describe(detail)
             Log.i(LOG_TAG, "Dolby support on this car: $described")
             FirebaseUtils.safeSetCustomKey("dolby_support", described)
+            cachedAtmos = detail[FORMAT_EAC3_JOC]?.playable == true
             codecsFrom(detail)
         } catch (e: Exception) {
             // A failed query must not break browsing; assume no Dolby support, which only
             // means Jellyfin converts these files as it did before.
             Log.w(LOG_TAG, "Dolby capability check failed", e)
             FirebaseUtils.safeSetCustomKey("dolby_support", "check failed: ${e.javaClass.simpleName}")
+            cachedAtmos = false
             emptySet()
         }
         FirebaseUtils.safeSetCustomKey("dolby_codecs", support.sorted().joinToString(",").ifEmpty { "none" })
@@ -99,9 +105,25 @@ object DolbyAudio {
     }
 
     @VisibleForTesting
-    fun resetForTest(support: Set<String>? = null) {
+    fun resetForTest(support: Set<String>? = null, atmos: Boolean? = null) {
         cachedSupport = support
+        cachedAtmos = atmos
     }
+
+    /** Whether this car can render Atmos (E-AC-3 JOC) by pass-through or a decoder. */
+    fun canPlayAtmos(context: Context): Boolean {
+        cachedAtmos?.let { return it }
+        supportedCodecs(context)
+        return cachedAtmos ?: false
+    }
+
+    /**
+     * The badge for a track of [kind]. An Atmos stream on a car that can only play plain
+     * E-AC-3 is decoded without its Atmos objects, so it is badged as Dolby Audio: an Atmos
+     * badge there would tell the listener, and a tester, that Atmos works when it does not.
+     */
+    fun badgeKind(kind: Kind, atmosPlayable: Boolean): Kind =
+        if (kind == Kind.ATMOS && !atmosPlayable) Kind.DOLBY_AUDIO else kind
 
     /** How the car can play one Dolby format: handed to the amplifier, decoded, both or neither. */
     data class FormatSupport(val passthrough: Boolean, val decoder: Boolean) {

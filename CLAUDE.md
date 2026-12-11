@@ -153,8 +153,9 @@ automotive/src/main/java/com/chamika/dashtune/
   entry matches them whatever the codec. `DolbyAudio` checks once per process which Dolby
   codecs the car can play (ExoPlayer pass-through or a MediaCodec decoder) and, for the rest,
   sends `m4a|-eac3|ac3|ac4` (`|` within an entry, since Jellyfin splits on commas) so Jellyfin
-  converts them. When the playing track is E-AC-3 JOC the service adds `KEY_IMMERSIVE_AUDIO`
-  to its metadata (Dolby Atmos badge); Dolby's logo drawables (`dlb_atms_horz`,
+  converts them. When the playing track is E-AC-3 JOC *and* the car can play JOC, the service adds
+  `KEY_IMMERSIVE_AUDIO` to its metadata (Dolby Atmos badge); on a car that only plays plain
+  E-AC-3 the Atmos objects are dropped, so it is badged Dolby Audio instead (`badgeKind`); Dolby's logo drawables (`dlb_atms_horz`,
   `dlb_audio_horz`, `dlb_dd_glyph`) are used if present in res/drawable, and are not in the
   repo. Never verified on Atmos hardware (issue #34: a Polestar 3 tester). Crashlytics keys:
   `dolby_support` gives pass-through/decoder per format with Atmos (`eac3-joc`) separate from

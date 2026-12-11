@@ -195,6 +195,37 @@ class DolbyAudioTest {
         )
     }
 
+    // --- badge ---
+
+    @Test
+    fun `Atmos is badged only on a car that can play Atmos`() {
+        assertEquals(Kind.ATMOS, DolbyAudio.badgeKind(Kind.ATMOS, atmosPlayable = true))
+        assertEquals(
+            "a car that only decodes plain E-AC-3 drops the Atmos objects",
+            Kind.DOLBY_AUDIO, DolbyAudio.badgeKind(Kind.ATMOS, atmosPlayable = false)
+        )
+    }
+
+    @Test
+    fun `other kinds keep their badge`() {
+        assertEquals(Kind.DOLBY_AUDIO, DolbyAudio.badgeKind(Kind.DOLBY_AUDIO, atmosPlayable = false))
+        assertEquals(Kind.NONE, DolbyAudio.badgeKind(Kind.NONE, atmosPlayable = true))
+    }
+
+    @Test
+    fun `canPlayAtmos uses the detected support`() {
+        DolbyAudio.resetForTest(setOf(CODEC_EAC3), atmos = false)
+        assertFalse(DolbyAudio.canPlayAtmos(context))
+        DolbyAudio.resetForTest(setOf(CODEC_EAC3), atmos = true)
+        assertTrue(DolbyAudio.canPlayAtmos(context))
+    }
+
+    @Test
+    fun `canPlayAtmos runs detection when nothing is cached`() {
+        // The test device has no Dolby decoder or pass-through.
+        assertFalse(DolbyAudio.canPlayAtmos(context))
+    }
+
     // --- playback summary ---
 
     @Test

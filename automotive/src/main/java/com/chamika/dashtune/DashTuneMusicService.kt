@@ -1046,7 +1046,10 @@ class DashTuneMusicService : MediaLibraryService() {
      * stream is unchanged, so the player swaps the metadata in place without re-preparing.
      */
     private fun markDolbyFormat(player: Player) {
-        val kind = DolbyAudio.kindOf(player.currentTracks)
+        val kind = DolbyAudio.badgeKind(
+            DolbyAudio.kindOf(player.currentTracks),
+            atmosPlayable = DolbyAudio.canPlayAtmos(this)
+        )
         if (kind == DolbyAudio.Kind.NONE) return
         val item = player.currentMediaItem ?: return
         if (DolbyAudio.isMarked(item.mediaMetadata.extras, kind)) return
