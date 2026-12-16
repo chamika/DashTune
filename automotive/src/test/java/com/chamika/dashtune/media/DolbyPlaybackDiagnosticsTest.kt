@@ -17,6 +17,7 @@ import io.mockk.unmockkObject
 import io.mockk.verify
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,7 +27,8 @@ import org.robolectric.RobolectricTestRunner
 class DolbyPlaybackDiagnosticsTest {
 
     private var format: Format? = null
-    private val diagnostics = DolbyPlaybackDiagnostics { format }
+    private var atmosCallbacks = 0
+    private val diagnostics = DolbyPlaybackDiagnostics({ format }, { atmosCallbacks++ })
     private val eventTime = mockk<AnalyticsListener.EventTime>(relaxed = true)
 
     @Before
@@ -39,6 +41,25 @@ class DolbyPlaybackDiagnosticsTest {
     @After
     fun tearDown() {
         unmockkObject(FirebaseUtils)
+        DolbyAudio.resetForTest()
+    }
+
+    @Test
+    fun `an Atmos bitstream at the amplifier proves Atmos and refreshes the badge`() {
+        format = audio(MimeTypes.AUDIO_E_AC3_JOC)
+        DolbyAudio.resetForTest(setOf(DolbyAudio.CODEC_EAC3), atmos = false)
+
+        diagnostics.onAudioTrackInitialized(eventTime, config(C.ENCODING_E_AC3_JOC))
+
+        assertEquals(1, atmosCallbacks)
+        assertTrue(DolbyAudio.canPlayAtmos(androidx.test.core.app.ApplicationProvider.getApplicationContext()))
+    }
+
+    @Test
+    fun `a decoded Atmos track proves nothing about Atmos`() {
+        format = audio(MimeTypes.AUDIO_E_AC3_JOC)
+        diagnostics.onAudioTrackInitialized(eventTime, config(C.ENCODING_PCM_16BIT))
+        assertEquals(0, atmosCallbacks)
     }
 
     @Test

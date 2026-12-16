@@ -2,6 +2,7 @@ package com.chamika.dashtune.media
 
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -19,7 +20,11 @@ import com.chamika.dashtune.FirebaseUtils
  * Crashlytics uploads it on the app's next start.
  */
 @OptIn(UnstableApi::class)
-class DolbyPlaybackDiagnostics(private val audioFormat: () -> Format?) : AnalyticsListener {
+class DolbyPlaybackDiagnostics(
+    private val audioFormat: () -> Format?,
+    /** Called when an E-AC-3 JOC bitstream goes out to the car, so the Atmos badge can follow. */
+    private val onAtmosPassthrough: () -> Unit = {},
+) : AnalyticsListener {
 
     private val reported = mutableSetOf<String>()
 
@@ -36,6 +41,10 @@ class DolbyPlaybackDiagnostics(private val audioFormat: () -> Format?) : Analyti
         FirebaseUtils.safeSetCustomKey("dolby_playing", summary)
         if (reported.add(summary)) {
             FirebaseUtils.safeRecordException(DolbyPlaybackReport(summary))
+        }
+        if (audioTrackConfig.encoding == C.ENCODING_E_AC3_JOC) {
+            DolbyAudio.onAtmosPassthrough()
+            onAtmosPassthrough()
         }
     }
 }

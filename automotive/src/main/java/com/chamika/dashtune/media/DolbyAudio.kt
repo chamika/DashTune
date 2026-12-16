@@ -9,10 +9,14 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.preference.PreferenceManager
+import com.chamika.dashtune.BuildConfig
 import com.chamika.dashtune.FirebaseUtils
 import com.chamika.dashtune.Constants.LOG_TAG
 
@@ -25,9 +29,11 @@ import com.chamika.dashtune.Constants.LOG_TAG
  *
  * - **What Jellyfin sends.** Jellyfin reports every MP4-family file (.m4a, .m4b, .mp4) as the
  *   container `mov,mp4,m4a,3gp,3g2,mj2`, which matches the `m4a` direct-play entry whatever its
- *   codec. A car with no Dolby decoder was therefore sent E-AC-3 audiobooks it could not play.
- *   [directPlayContainers] excludes the Dolby codecs this car cannot play, so Jellyfin converts
- *   those files instead, and leaves the request unchanged on a car that can play them.
+ *   codec. So Dolby files are sent as they are, and a car that turns out not to play one
+ *   ([unplayableCodec]) has that codec [refuse]d: from then on [directPlayContainers] excludes
+ *   it and Jellyfin converts those files to MP3. Deciding up front from [supportedCodecs] was
+ *   tried in 1.7.3 and was wrong: a Polestar 3 that played E-AC-3 books in 1.7.2 reported no
+ *   Dolby support and got stereo MP3. That probe now only feeds diagnostics and the badge.
  * - **The now-playing badge.** [formatExtras] marks the playing item as Dolby Atmos or Dolby
  *   Audio so the host can show the format attribution.
  *
@@ -74,6 +80,18 @@ object DolbyAudio {
     @Volatile
     private var cachedAtmos: Boolean? = null
 
+    /** Set once an E-AC-3 JOC bitstream has actually gone out to the car, whatever the probe said. */
+    @Volatile
+    private var atmosSeen = false
+
+    /** Dolby codecs this car failed to play; see [refusedCodecs]. */
+    @Volatile
+    private var cachedRefused: Set<String>? = null
+
+    private const val REFUSED_PREF = "dolby_refused_codecs"
+    private const val REFUSED_VERSION_PREF = "dolby_refused_version"
+    private const val CAPABILITY_REPORTED_PREF = "dolby_capability_reported_version"
+
     /**
      * The Jellyfin codec names of the Dolby formats this car can play, by pass-through or a
      * decoder. Queried once per process: the answer is a property of the head unit, and the
@@ -89,6 +107,7 @@ object DolbyAudio {
             val described = describe(detail)
             Log.i(LOG_TAG, "Dolby support on this car: $described")
             FirebaseUtils.safeSetCustomKey("dolby_support", described)
+            reportCapabilityOnce(context, described)
             cachedAtmos = detail[FORMAT_EAC3_JOC]?.playable == true
             codecsFrom(detail)
         } catch (e: Exception) {
@@ -104,17 +123,114 @@ object DolbyAudio {
         return support
     }
 
-    @VisibleForTesting
-    fun resetForTest(support: Set<String>? = null, atmos: Boolean? = null) {
-        cachedSupport = support
-        cachedAtmos = atmos
+    /**
+     * The probe's answer, once per install and version, as a non-fatal. A key alone reaches
+     * Crashlytics only with an event, and a tester's car that never crashes and never plays a
+     * Dolby track (because it was converted) sent nothing at all in 1.7.3.
+     */
+    private fun reportCapabilityOnce(context: Context, described: String) {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+        if (prefs.getInt(CAPABILITY_REPORTED_PREF, -1) == BuildConfig.VERSION_CODE) return
+        prefs.edit().putInt(CAPABILITY_REPORTED_PREF, BuildConfig.VERSION_CODE).apply()
+        FirebaseUtils.safeRecordException(DolbyCapabilityReport(described))
     }
 
-    /** Whether this car can render Atmos (E-AC-3 JOC) by pass-through or a decoder. */
+    @VisibleForTesting
+    fun resetForTest(
+        support: Set<String>? = null,
+        atmos: Boolean? = null,
+        refused: Set<String>? = null,
+    ) {
+        cachedSupport = support
+        cachedAtmos = atmos
+        cachedRefused = refused
+        atmosSeen = false
+    }
+
+    /**
+     * Whether this car can render Atmos (E-AC-3 JOC): the probe says so, or an E-AC-3 JOC
+     * bitstream has already gone out to the amplifier ([onAtmosPassthrough]).
+     */
     fun canPlayAtmos(context: Context): Boolean {
+        if (atmosSeen) return true
         cachedAtmos?.let { return it }
         supportedCodecs(context)
-        return cachedAtmos ?: false
+        return atmosSeen || cachedAtmos == true
+    }
+
+    /** An AudioTrack opened for E-AC-3 JOC pass-through: proof the car takes Atmos. */
+    fun onAtmosPassthrough() {
+        atmosSeen = true
+    }
+
+    /**
+     * The Dolby codecs this car failed to play with this build. Kept across restarts so each
+     * process does not stumble on its first Dolby track again, and forgotten on an update, so
+     * a new build gets to try again.
+     */
+    fun refusedCodecs(context: Context): Set<String> {
+        cachedRefused?.let { return it }
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+        val refused = if (prefs.getInt(REFUSED_VERSION_PREF, -1) == BuildConfig.VERSION_CODE) {
+            prefs.getStringSet(REFUSED_PREF, null).orEmpty().toSet()
+        } else {
+            emptySet()
+        }
+        cachedRefused = refused
+        return refused
+    }
+
+    /** Has Jellyfin convert [codec] from now on. Returns false if it already did. */
+    fun refuse(context: Context, codec: String): Boolean {
+        val current = refusedCodecs(context)
+        if (codec in current) return false
+        val updated = current + codec
+        cachedRefused = updated
+        PreferenceManager.getDefaultSharedPreferences(context.applicationContext).edit()
+            .putStringSet(REFUSED_PREF, updated)
+            .putInt(REFUSED_VERSION_PREF, BuildConfig.VERSION_CODE)
+            .apply()
+        FirebaseUtils.safeSetCustomKey("dolby_refused", updated.sorted().joinToString(","))
+        return true
+    }
+
+    /** The Jellyfin codec name for a Dolby [format], or null if it is not Dolby. */
+    fun codecOf(format: Format?): String? = when (format?.sampleMimeType) {
+        MimeTypes.AUDIO_E_AC3_JOC, MimeTypes.AUDIO_E_AC3 -> CODEC_EAC3
+        MimeTypes.AUDIO_AC3 -> CODEC_AC3
+        MimeTypes.AUDIO_AC4 -> CODEC_AC4
+        else -> null
+    }
+
+    /**
+     * The Dolby codec the car could not play, when the stream's audio is Dolby and the player
+     * selected no audio track at all. With no decoder and no pass-through ExoPlayer does not
+     * fail: it leaves the track unselected and plays silence.
+     */
+    fun unplayableCodec(tracks: Tracks): String? {
+        val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (audio.isEmpty() || audio.any { it.isSelected }) return null
+        for (group in audio) {
+            for (i in 0 until group.length) codecOf(group.getTrackFormat(i))?.let { return it }
+        }
+        return null
+    }
+
+    private val DOLBY_FAILURES = setOf(
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+    )
+
+    /** The Dolby codec an audio renderer failed on (decoder or pass-through output), if any. */
+    fun unplayableCodec(error: PlaybackException): String? {
+        val e = error as? ExoPlaybackException ?: return null
+        if (e.type != ExoPlaybackException.TYPE_RENDERER) return null
+        if (e.errorCode !in DOLBY_FAILURES) return null
+        return codecOf(e.rendererFormat)
     }
 
     /**
@@ -214,15 +330,27 @@ object DolbyAudio {
      * to be `|`, since Jellyfin splits the parameter itself on commas.
      */
     fun directPlayContainers(context: Context): List<String> =
-        directPlayContainers(supportedCodecs(context))
+        directPlayContainers(refusedCodecs(context))
 
     @VisibleForTesting
-    fun directPlayContainers(supported: Set<String>): List<String> {
-        val unsupported = DOLBY_CODECS.filterNot { it in supported }
-        if (unsupported.isEmpty()) return BASE_CONTAINERS
+    fun directPlayContainers(refused: Set<String>): List<String> {
+        val excluded = DOLBY_CODECS.filter { it in refused }
+        if (excluded.isEmpty()) return BASE_CONTAINERS
         return BASE_CONTAINERS.map { container ->
-            if (container == "m4a") "m4a|-" + unsupported.joinToString("|") else container
+            if (container == "m4a") "m4a|-" + excluded.joinToString("|") else container
         }
+    }
+
+    /**
+     * Whether Jellyfin is converting the playing stream: a bitrate cap converts everything,
+     * and otherwise an MP3 coming out of a file whose [container] is not MP3 was converted.
+     * An unknown container counts as direct play.
+     */
+    fun isTranscoding(bitrateCapped: Boolean, container: String?, sampleMimeType: String?): Boolean {
+        if (bitrateCapped) return true
+        if (container.isNullOrEmpty() || sampleMimeType == null) return false
+        val isMp3Source = container.split(',').any { it.trim().equals("mp3", ignoreCase = true) }
+        return sampleMimeType == MimeTypes.AUDIO_MPEG && !isMp3Source
     }
 
     /** What the selected audio track of [tracks] is, for the now-playing badge. */
@@ -276,3 +404,6 @@ object DolbyAudio {
         return if (id == 0) null else "android.resource://${context.packageName}/drawable/$name"
     }
 }
+
+/** Not an error: carries the car's Dolby capability probe into Crashlytics. */
+class DolbyCapabilityReport(described: String) : Exception(described)

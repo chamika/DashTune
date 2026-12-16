@@ -59,6 +59,14 @@ class FakeJellyfinServer(
     @Volatile
     var behavior: ServerBehavior = ServerBehavior.Healthy
 
+    /**
+     * When set, a stream request that does not exclude E-AC-3 from `m4a` gets these bytes (an
+     * E-AC-3 MP4, as Jellyfin direct-plays a Dolby .m4b); one that excludes it gets the WAV
+     * tone, standing in for Jellyfin's MP3 conversion.
+     */
+    @Volatile
+    var dolbyAudio: ByteArray? = null
+
     /** Every request the app has made, oldest first. */
     val requests: List<ServerRequest> get() = synchronized(recorded) { recorded.toList() }
 
@@ -407,12 +415,15 @@ class FakeJellyfinServer(
      * cache reads.
      */
     private fun audio(request: RecordedRequest): MockResponse {
-        val data = FakeAudio.wav
+        val dolby = dolbyAudio
+        val excludesEac3 = request.url.queryParameterValues("container")
+            .any { it != null && it.startsWith("m4a|-") && "eac3" in it.split('|') }
+        val (data, type) = if (dolby != null && !excludesEac3) dolby to "audio/mp4" else FakeAudio.wav to "audio/wav"
         val range = request.headers["Range"]
-            ?: return bytes(data, "audio/wav")
+            ?: return bytes(data, type)
 
         val match = Regex("bytes=(\\d*)-(\\d*)").find(range)
-            ?: return bytes(data, "audio/wav")
+            ?: return bytes(data, type)
 
         val start = match.groupValues[1].toIntOrNull() ?: 0
         val end = match.groupValues[2].toIntOrNull() ?: (data.size - 1)
@@ -427,7 +438,7 @@ class FakeJellyfinServer(
         val slice = data.copyOfRange(start, clampedEnd + 1)
         return MockResponse.Builder()
             .code(206)
-            .addHeader("Content-Type", "audio/wav")
+            .addHeader("Content-Type", type)
             .addHeader("Accept-Ranges", "bytes")
             .addHeader("Content-Range", "bytes $start-$clampedEnd/${data.size}")
             .body(Buffer().write(slice))

@@ -26,6 +26,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.After
+import org.junit.Assume.assumeTrue
+import androidx.preference.PreferenceManager
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -203,6 +206,52 @@ class PlaybackE2eTest {
         }
     }
 
+    /**
+     * Issue #34: a car that cannot play E-AC-3 is first sent the file as it is (1.7.3 decided
+     * from a capability probe instead, and a Polestar that could play it got stereo MP3), then
+     * notices, has Jellyfin convert E-AC-3 and replays the track. The reference emulator has
+     * no Dolby decoder, so the first stream comes back with no playable audio track.
+     */
+    @Test
+    fun aDolbyTrackTheCarCannotPlayIsReplayedAsAConvertedStream() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assumeTrue(
+            "this emulator can play E-AC-3, so there is nothing to fall back from",
+            DolbyAudio.supportedCodecs(context).isEmpty()
+        )
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+            .remove("dolby_refused_codecs").remove("dolby_refused_version").commit()
+        DolbyAudio.resetForTest()
+        dashTune.server.dolbyAudio = InstrumentationRegistry.getInstrumentation().context
+            .assets.open("eac3_tone.m4a").use { it.readBytes() }
+        try {
+            startAlbum()
+            val trackId = fixture.featuredTracks.first().id
+
+            awaitCondition(message = {
+                "a converted stream request; saw ${dashTune.server.requestsTo("/Audio/$trackId/universal").map { it.queryValues("container") }}"
+            }) {
+                dashTune.server.requestsTo("/Audio/$trackId/universal")
+                    .any { "m4a|-eac3" in it.queryValues("container") }
+            }
+            val first = dashTune.server.requestsTo("/Audio/$trackId/universal").first()
+            assertEquals(
+                "the first request must let the Dolby file through as it is",
+                listOf("flac", "mp3", "m4a", "aac", "ogg"),
+                first.queryValues("container")
+            )
+            awaitCondition(message = { "the converted track to play" }) {
+                browser.isPlaying && browser.currentPosition > 500
+            }
+            assertEquals(trackId.toString(), onMain { browser.currentMediaItem?.mediaId })
+        } finally {
+            dashTune.server.dolbyAudio = null
+            PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .remove("dolby_refused_codecs").remove("dolby_refused_version").commit()
+            DolbyAudio.resetForTest()
+        }
+    }
+
     @Test
     fun theStreamRequestUsesTheConfiguredContainersAndCarriesTheToken() {
         startAlbum()
@@ -216,13 +265,12 @@ class PlaybackE2eTest {
                 "no stream request for $trackId; server saw ${dashTune.server.unhandledPaths()}"
             )
 
-        // The list depends on the head unit's Dolby decoders: the reference emulator has none,
-        // so the m4a entry excludes them ("m4a|-eac3|ac3|ac4"). What matters here is that the
-        // '|' entry survives URL encoding and reaches the server as one value.
+        // The list carries a "m4a|-..." entry only once the car has failed to play a Dolby
+        // codec. What matters here is that each entry reaches the server as one value.
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals(
             "containers are sent as repeated keys, not a comma-joined value",
-            DolbyAudio.directPlayContainers(DolbyAudio.supportedCodecs(context)),
+            DolbyAudio.directPlayContainers(context),
             stream.queryValues("container")
         )
         assertEquals("mp3", stream.query("audioCodec"))

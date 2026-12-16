@@ -89,8 +89,8 @@ class MediaItemFactoryExtendedTest {
     }
 
     @Test
-    fun `streamingUri has Jellyfin convert Dolby audio the car cannot play`() {
-        DolbyAudio.resetForTest(emptySet())
+    fun `streamingUri has Jellyfin convert Dolby audio the car failed to play`() {
+        DolbyAudio.resetForTest(refused = setOf(DolbyAudio.CODEC_EAC3, DolbyAudio.CODEC_AC3, DolbyAudio.CODEC_AC4))
         try {
             factory.streamingUri("12345678-1234-1234-1234-123456789abc")
 

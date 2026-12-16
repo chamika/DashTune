@@ -63,6 +63,27 @@ class MediaItemFactory(
         const val LETTER_BUCKET_PREFIX = "LETTER:"
         const val PARENT_KEY = "PARENT_KEY"
         const val IS_AUDIOBOOK_KEY = "is_audiobook"
+
+        /** The file's container as Jellyfin reports it, to tell a converted stream from MP3. */
+        const val CONTAINER_KEY = "container"
+
+        /** The universal audio URL for a track; its direct-play list follows [DolbyAudio]. */
+        fun streamingUri(context: Context, jellyfinApi: ApiClient, mediaId: String): String {
+            val preferenceBitrate = PreferenceManager
+                .getDefaultSharedPreferences(context)
+                .getString("bitrate", "Direct stream")!!
+
+            val bitrate = if (preferenceBitrate == "Direct stream") null else preferenceBitrate.toIntOrNull()
+
+            return jellyfinApi.universalAudioApi.getUniversalAudioStreamUrl(
+                mediaId.toUUID(),
+                container = DolbyAudio.directPlayContainers(context),
+                audioBitRate = bitrate,
+                maxStreamingBitrate = bitrate,
+                transcodingContainer = "mp3",
+                audioCodec = "mp3",
+            )
+        }
         const val IS_FOLDER_KEY = "is_folder_browse"
 
         /** Alphabet index shown under Artists and Albums; "#" collects non-alphabetic names. */
@@ -542,6 +563,7 @@ class MediaItemFactory(
             MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
         )
         setCompletionStatus(extras, item)
+        item.container?.let { extras.putString(CONTAINER_KEY, it) }
 
         val metadata = MediaMetadata.Builder()
             .setTitle(item.name)
@@ -659,6 +681,8 @@ class MediaItemFactory(
             setCompletionStatus(extras, item)
         }
 
+        item.container?.let { extras.putString(CONTAINER_KEY, it) }
+
         val metadata = MediaMetadata.Builder()
             .setTitle(item.name)
             .setAlbumArtist(item.albumArtist)
@@ -711,22 +735,7 @@ class MediaItemFactory(
         return AlbumArtContentProvider.mapUri(artUrl.toUri())
     }
 
-    fun streamingUri(mediaId: String): String {
-        val preferenceBitrate = PreferenceManager
-            .getDefaultSharedPreferences(context)
-            .getString("bitrate", "Direct stream")!!
-
-        val bitrate = if (preferenceBitrate == "Direct stream") null else preferenceBitrate.toIntOrNull()
-
-        return jellyfinApi.universalAudioApi.getUniversalAudioStreamUrl(
-            mediaId.toUUID(),
-            container = DolbyAudio.directPlayContainers(context),
-            audioBitRate = bitrate,
-            maxStreamingBitrate = bitrate,
-            transcodingContainer = "mp3",
-            audioCodec = "mp3",
-        )
-    }
+    fun streamingUri(mediaId: String): String = streamingUri(context, jellyfinApi, mediaId)
 
     fun create(
         baseItemDto: BaseItemDto,
