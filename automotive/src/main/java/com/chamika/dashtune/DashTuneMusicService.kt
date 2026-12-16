@@ -43,6 +43,10 @@ import com.chamika.dashtune.Constants.LOG_TAG
 import com.chamika.dashtune.DashTuneSessionCallback.Companion.PLAYLIST_INDEX_PREF
 import com.chamika.dashtune.DashTuneSessionCallback.Companion.PLAYLIST_TRACK_POSITON_MS_PREF
 import com.chamika.dashtune.data.db.MediaCacheDao
+import com.chamika.dashtune.media.DolbyAudio
+import com.chamika.dashtune.media.DolbyPlaybackDiagnostics
+import com.chamika.dashtune.media.DolbyPlaybackReport
+import com.chamika.dashtune.media.MediaItemFactory
 import com.chamika.dashtune.media.MediaItemFactory.Companion.ROOT_ID
 import com.chamika.dashtune.media.MediaItemFactory.Companion.IS_AUDIOBOOK_KEY
 import dagger.hilt.android.AndroidEntryPoint
@@ -278,6 +282,8 @@ class DashTuneMusicService : MediaLibraryService() {
     private var networkErrorRetries = 0
     private var audioTrackInitRetries = 0
     private var consecutiveErrorSkips = 0
+    /** The track last switched to a converted stream, so one that still fails is not retried. */
+    private var dolbyFallbackKey: String? = null
     private lateinit var focusDenialRetry: FocusDenialRetry
 
     private lateinit var connectivityManager: ConnectivityManager
@@ -331,10 +337,7 @@ class DashTuneMusicService : MediaLibraryService() {
             api = jellyfinApi,
             prefs = PreferenceManager.getDefaultSharedPreferences(this),
             scope = reportScope,
-            isTranscoding = {
-                PreferenceManager.getDefaultSharedPreferences(this)
-                    .getString("bitrate", "Direct stream") != "Direct stream"
-            },
+            isTranscoding = { isTranscodingCurrent() },
         )
 
         // Setup offline cache
@@ -438,6 +441,9 @@ class DashTuneMusicService : MediaLibraryService() {
                 // consecutiveErrorSkips still bounds a queue in which nothing can play.
                 audioTrackInitRetries = 0
 
+                val dolbyCodec = DolbyAudio.unplayableCodec(error)
+                if (dolbyCodec != null && convertDolbyItem(dolbyCodec, error.errorCodeName)) return
+
                 if (isTransientNetworkError(error.errorCode) &&
                     networkErrorRetries < MAX_NETWORK_ERROR_RETRIES
                 ) {
@@ -500,6 +506,13 @@ class DashTuneMusicService : MediaLibraryService() {
 
                     isPlayingAudiobook = player.currentMediaItem
                         ?.mediaMetadata?.extras?.getBoolean(IS_AUDIOBOOK_KEY) == true
+                }
+
+                if (events.contains(Player.EVENT_TRACKS_CHANGED)) {
+                    val unplayable = DolbyAudio.unplayableCodec(player.currentTracks)
+                    if (unplayable == null || !convertDolbyItem(unplayable, "no decoder or pass-through")) {
+                        markDolbyFormat(player)
+                    }
                 }
 
                 if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) {
@@ -565,8 +578,17 @@ class DashTuneMusicService : MediaLibraryService() {
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
         player.addListener(playerListener)
+        player.addAnalyticsListener(
+            DolbyPlaybackDiagnostics(
+                audioFormat = { player.audioFormat },
+                onAtmosPassthrough = { markDolbyFormat(player) },
+            )
+        )
         focusDenialRetry = FocusDenialRetry(player, handler, holdOff = { VoiceInteraction.isActive(audioManager) })
         player.addListener(focusDenialRetry)
+        // Stream URLs no longer depend on the Dolby probe, so run it here for its diagnostics
+        // (dolby_support, and a one-off report per version) and the Atmos badge.
+        reportScope.launch { DolbyAudio.supportedCodecs(this@DashTuneMusicService) }
 
         // Restore saved shuffle and repeat states
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
@@ -952,7 +974,7 @@ class DashTuneMusicService : MediaLibraryService() {
 
                 val preferenceBitrate = prefs.getString("bitrate", "Direct stream")!!
                 val bitrate = if (preferenceBitrate == "Direct stream") null else preferenceBitrate.toIntOrNull()
-                val allowedContainers = listOf("flac", "mp3", "m4a", "aac", "ogg")
+                val allowedContainers = DolbyAudio.directPlayContainers(this@DashTuneMusicService)
 
                 var queued = 0
                 for (item in items) {
@@ -1030,6 +1052,96 @@ class DashTuneMusicService : MediaLibraryService() {
                 Log.w(LOG_TAG, "Failed to report audiobook progress", e)
             }
         }
+    }
+
+    /**
+     * Badges the playing item as Dolby Atmos or Dolby Audio once its audio track is known, so
+     * the host can show the format attribution. Only Dolby items are touched: every other track
+     * keeps the single metadata publish per transition that issue #24 depends on. The item's
+     * stream is unchanged, so the player swaps the metadata in place without re-preparing.
+     */
+    private fun markDolbyFormat(player: Player) {
+        val kind = DolbyAudio.badgeKind(
+            DolbyAudio.kindOf(player.currentTracks),
+            atmosPlayable = DolbyAudio.canPlayAtmos(this)
+        )
+        if (kind == DolbyAudio.Kind.NONE) return
+        val item = player.currentMediaItem ?: return
+        if (DolbyAudio.isMarked(item.mediaMetadata.extras, kind)) return
+        Log.i(LOG_TAG, "Playing ${kind.name} on ${item.mediaId}")
+        FirebaseUtils.safeLog("Playing ${kind.name}")
+        val extras = DolbyAudio.formatExtras(this, item.mediaMetadata.extras, kind) ?: return
+        val metadata = item.mediaMetadata.buildUpon().setExtras(extras).build()
+        player.replaceMediaItem(
+            player.currentMediaItemIndex,
+            item.buildUpon().setMediaMetadata(metadata).build()
+        )
+    }
+
+    /**
+     * The car could not play the current track's Dolby audio ([codec]): has Jellyfin convert
+     * that codec from now on and replays the track, at the same position, as a converted
+     * stream. Returns false, leaving the failure to the usual handling, if this track was
+     * already switched once.
+     *
+     * Cached audio is keyed by track id, not URL, so the Dolby bytes already in the cache would
+     * play again under the new URL: they are removed first. When the codec is newly refused,
+     * every queued track gets the new URL, or each Dolby chapter would stumble the same way.
+     */
+    private fun convertDolbyItem(codec: String, cause: String): Boolean {
+        val player = mediaLibrarySession.player
+        val index = player.currentMediaItemIndex
+        val item = player.currentMediaItem ?: return false
+        val key = item.localConfiguration?.customCacheKey ?: return false
+        if (dolbyFallbackKey == key) return false
+        dolbyFallbackKey = key
+
+        val newlyRefused = DolbyAudio.refuse(this, codec)
+        val message = "Car cannot play $codec ($cause); converting it"
+        Log.w(LOG_TAG, "$message, from ${item.mediaId}")
+        FirebaseUtils.safeLog(message)
+        if (newlyRefused) FirebaseUtils.safeRecordException(DolbyPlaybackReport(message))
+
+        val position = player.currentPosition
+        player.stop()
+        try {
+            downloadCache.removeResource(key)
+        } catch (e: Exception) {
+            Log.w(LOG_TAG, "Could not drop cached Dolby audio for $key", e)
+        }
+
+        fun withNewUri(queued: MediaItem): MediaItem {
+            val id = queued.localConfiguration?.customCacheKey ?: return queued
+            return queued.buildUpon()
+                .setUri(MediaItemFactory.streamingUri(this, jellyfinApi, id))
+                .build()
+        }
+        if (newlyRefused) {
+            val rebuilt = (0 until player.mediaItemCount).map { withNewUri(player.getMediaItemAt(it)) }
+            player.replaceMediaItems(0, player.mediaItemCount, rebuilt)
+        } else {
+            player.replaceMediaItem(index, withNewUri(item))
+        }
+        player.seekTo(index, position)
+        player.prepare()
+        return true
+    }
+
+    /**
+     * Whether Jellyfin is converting what is playing, for the session dashboard. It used to
+     * follow the bitrate setting alone, so a Dolby book converted to MP3 showed "Direct playing".
+     */
+    private fun isTranscodingCurrent(): Boolean {
+        val capped = PreferenceManager.getDefaultSharedPreferences(this)
+            .getString("bitrate", "Direct stream") != "Direct stream"
+        if (!::mediaLibrarySession.isInitialized) return capped
+        val player = mediaLibrarySession.player
+        val container = player.currentMediaItem?.mediaMetadata?.extras
+            ?.getString(MediaItemFactory.CONTAINER_KEY)
+        val playing = player.currentTracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?.let { group -> (0 until group.length).firstOrNull { group.isTrackSelected(it) }?.let(group::getTrackFormat) }
+        return DolbyAudio.isTranscoding(capped, container, playing?.sampleMimeType)
     }
 
     private fun logFormat(player: Player) {
