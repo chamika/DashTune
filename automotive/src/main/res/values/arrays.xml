@@ -64,7 +64,7 @@
         <item>Favourites</item>
         <item>Books</item>
         <item>Playlists</item>
-        <item>Random</item>
+        <item>@string/random_tracks</item>
         <item>Folders</item>
         <item>Artists</item>
         <item>Albums</item>

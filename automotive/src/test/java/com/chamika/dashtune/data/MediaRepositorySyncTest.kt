@@ -26,6 +26,7 @@ import com.chamika.dashtune.media.MediaItemFactory.Companion.PARENT_KEY
 import com.chamika.dashtune.media.MediaItemFactory.Companion.PLAYLISTS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.ROOT_ID
 import com.chamika.dashtune.media.MediaItemFactory.Companion.SHUFFLE_FOLDER_PREFIX
+import com.chamika.dashtune.media.TrackList
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -318,7 +319,7 @@ class MediaRepositorySyncTest {
         refresh.await()
         held.answer(browseFetch, "other", "track")
 
-        assertEquals(listOf("other"), browse.await().map { it.mediaId })
+        assertEquals(listOf("other"), browse.await().map { TrackList.trackId(it.mediaId) })
         assertEquals(listOf("other"), held.roomFavouriteIds())
     }
 
@@ -1092,9 +1093,9 @@ class MediaRepositorySyncTest {
     }
 
     @Test
-    fun `getContentParentId skips all static IDs including BOOKS and RANDOM_ALBUMS`() = runTest {
+    fun `getContentParentId skips all static IDs including BOOKS and RANDOM_TRACKS`() = runTest {
         coEvery { dao.getParentIds("track-1") } returns listOf(
-            ROOT_ID, LATEST_ALBUMS, "RANDOM_ALBUMS_ID", FAVOURITES, PLAYLISTS, BOOKS
+            ROOT_ID, LATEST_ALBUMS, "RANDOM_TRACKS_ID", FAVOURITES, PLAYLISTS, BOOKS
         )
 
         val result = repository.getContentParentId("track-1")

@@ -217,7 +217,7 @@ The app will appear in the car's media app list.
 | **Favourites** | Your hearted tracks, albums, artists, and books |
 | **Books** | Audiobooks with folder hierarchy and chapter navigation |
 | **Playlists** | All your Jellyfin playlists |
-| **Random** | Shuffled album discovery |
+| **Random** | Shuffled tracks across your library |
 | **Folders** | Your library's folders, with recursive shuffle |
 | **Artists** | Album artists, A-Z |
 | **Albums** | All albums, A-Z |
