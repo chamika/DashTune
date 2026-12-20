@@ -32,7 +32,6 @@ class MediaItemFactory(
     companion object {
         const val ROOT_ID = "ROOT_ID"
         const val LATEST_ALBUMS = "LATEST_ALBUMS_ID"
-        const val RANDOM_ALBUMS = "RANDOM_ALBUMS_ID"
         const val RANDOM_TRACKS = "RANDOM_TRACKS_ID"
         const val FAVOURITES = "FAVOURITES_ID"
         const val PLAYLISTS = "PLAYLISTS_ID"
@@ -127,10 +126,6 @@ class MediaItemFactory(
 
     fun latestAlbums(): MediaItem {
         return albumCategory(LATEST_ALBUMS, "Latest", "ic_schedule")
-    }
-
-    fun randomAlbums(): MediaItem {
-        return albumCategory(RANDOM_ALBUMS, context.getString(R.string.random_albums), "ic_casino")
     }
 
     fun randomTracks(): MediaItem {

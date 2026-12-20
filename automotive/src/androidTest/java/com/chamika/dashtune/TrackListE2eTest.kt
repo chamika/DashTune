@@ -1,12 +1,10 @@
 package com.chamika.dashtune
 
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.chamika.dashtune.media.MediaItemFactory.Companion.FAVOURITES
-import com.chamika.dashtune.media.MediaItemFactory.Companion.RANDOM_ALBUMS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.ROOT_ID
 import com.chamika.dashtune.media.MediaItemFactory.Companion.RANDOM_TRACKS
 import com.chamika.dashtune.media.TrackList
@@ -24,29 +22,17 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class TrackListE2eTest {
     @get:Rule
-    val dashTune = DashTuneE2eRule(categories = setOf("random", "random_tracks", "favourites"), foregroundForPlayback = true)
+    val dashTune = DashTuneE2eRule(categories = setOf("random", "favourites"), foregroundForPlayback = true)
 
     private val browser get() = dashTune.browser
     private val fixture get() = dashTune.fixture
 
     @Test
-    fun randomAlbumsRemainAvailableAndPlayTheirOwnTracks() {
-        val rootIds = browser.childrenOf(ROOT_ID).map { it.mediaId }
-        assertTrue(rootIds.containsAll(listOf(RANDOM_ALBUMS, RANDOM_TRACKS)))
-        val album = browser.childrenOf(RANDOM_ALBUMS)[7]
-        assertEquals(MediaMetadata.MEDIA_TYPE_ALBUM, album.mediaMetadata.mediaType)
-        val tracks = browser.childrenOf(album.mediaId)
-        onMain {
-            browser.setMediaItem(MediaItem.Builder().setMediaId(album.mediaId).build())
-            browser.prepare()
-        }
-        awaitCondition(message = { "the selected random album's own queue" }) {
-            browser.mediaItemCount == tracks.size &&
-                browser.currentMediaItem?.mediaId == tracks.first().mediaId
-        }
-        assertEquals(tracks.map { it.mediaId }, onMain {
-            (0 until browser.mediaItemCount).map { browser.getMediaItemAt(it).mediaId }
-        })
+    fun randomCategoryOpensTheTrackList() {
+        val root = browser.childrenOf(ROOT_ID)
+        assertEquals(listOf(FAVOURITES, RANDOM_TRACKS), root.map { it.mediaId })
+        assertEquals("Random tracks", root.single { it.mediaId == RANDOM_TRACKS }.mediaMetadata.title)
+        assertTrue(browser.childrenOf(RANDOM_TRACKS).all(TrackList::isSong))
     }
 
     @Test

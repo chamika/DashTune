@@ -12,7 +12,6 @@ import com.chamika.dashtune.media.MediaItemFactory.Companion.FOLDERS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.GENRES
 import com.chamika.dashtune.media.MediaItemFactory.Companion.LATEST_ALBUMS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.PLAYLISTS
-import com.chamika.dashtune.media.MediaItemFactory.Companion.RANDOM_ALBUMS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.RANDOM_TRACKS
 import io.mockk.mockk
 import org.jellyfin.sdk.api.client.ApiClient
@@ -67,7 +66,7 @@ class JellyfinMediaTreeTest {
     }
 
     @Test
-    fun `getActiveCategoryIds includes random albums when that category is selected`() {
+    fun `getActiveCategoryIds includes random tracks when the random category is selected`() {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
             .putStringSet("browse_categories", setOf("latest", "favourites", "random"))
             .commit()
@@ -77,16 +76,16 @@ class JellyfinMediaTreeTest {
         assertEquals(3, ids.size)
         assertTrue(ids.contains(LATEST_ALBUMS))
         assertTrue(ids.contains(FAVOURITES))
-        assertTrue(ids.contains(RANDOM_ALBUMS))
+        assertTrue(ids.contains(RANDOM_TRACKS))
     }
 
     @Test
-    fun `random albums preference is preserved and random tracks can be selected separately`() {
+    fun `random category opens random tracks and the retired random_tracks key is ignored`() {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
             .putStringSet("browse_categories", setOf("random", "random_tracks"))
             .commit()
 
-        assertEquals(listOf(RANDOM_ALBUMS, RANDOM_TRACKS), tree.getActiveCategoryIds())
+        assertEquals(listOf(RANDOM_TRACKS), tree.getActiveCategoryIds())
     }
 
     @Test
@@ -147,7 +146,7 @@ class JellyfinMediaTreeTest {
         assertEquals(FAVOURITES, ids[1])
         assertEquals(BOOKS, ids[2])
         assertEquals(PLAYLISTS, ids[3])
-        assertEquals(RANDOM_ALBUMS, ids[4])
+        assertEquals(RANDOM_TRACKS, ids[4])
         assertEquals(FOLDERS, ids[5])
     }
 

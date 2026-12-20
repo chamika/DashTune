@@ -23,7 +23,6 @@ import com.chamika.dashtune.media.MediaItemFactory.Companion.TRACK_ARTIST_KEY
 import com.chamika.dashtune.media.MediaItemFactory.Companion.FAVOURITES
 import com.chamika.dashtune.media.MediaItemFactory.Companion.LATEST_ALBUMS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.PLAYLISTS
-import com.chamika.dashtune.media.MediaItemFactory.Companion.RANDOM_ALBUMS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.RANDOM_TRACKS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.BOOKS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.FOLDERS
@@ -102,7 +101,7 @@ class MediaRepository(
     private var latestRefresh: Deferred<List<MediaItem>>? = null // guarded by refreshLock
 
     private val staticIds = setOf(
-        ROOT_ID, HOME, LATEST_ALBUMS, RANDOM_ALBUMS, RANDOM_TRACKS, FAVOURITES, PLAYLISTS, BOOKS, FOLDERS,
+        ROOT_ID, HOME, LATEST_ALBUMS, RANDOM_TRACKS, FAVOURITES, PLAYLISTS, BOOKS, FOLDERS,
         ARTISTS, ALBUMS, GENRES
     )
 
