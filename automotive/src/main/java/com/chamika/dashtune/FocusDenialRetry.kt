@@ -54,6 +54,12 @@ class FocusDenialRetry(
     private var slowSinceMs: Long? = null
     private var recovering = false
 
+    /** Playback has outlived the window a refusal lands in, so focus really was granted. */
+    private val granted = Runnable {
+        retries = 0
+        slowSinceMs = null
+    }
+
     /** Gives up focus and asks again, retrying slowly if it is refused. See the class doc. */
     fun recoverFocus() {
         slowSinceMs = clock()
@@ -100,6 +106,7 @@ class FocusDenialRetry(
         if (recovering && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) return
 
         handler.removeCallbacks(retry)
+        handler.removeCallbacks(granted)
         val refusedAtRequest = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS &&
             clock() - lastPlayRequestAtMs <= DENIAL_WINDOW_MS
         if (!refusedAtRequest) {
@@ -129,9 +136,12 @@ class FocusDenialRetry(
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         if (isPlaying) {
-            retries = 0
-            slowSinceMs = null
             handler.removeCallbacks(retry)
+            // Not proof of focus yet: ExoPlayer asks for it on its playback thread, and a prepared
+            // player says it is playing until the refusal comes back. Counting that as success
+            // reset the attempts every time, so a refused play() was asked again without end.
+            handler.removeCallbacks(granted)
+            handler.postDelayed(granted, DENIAL_WINDOW_MS)
         }
     }
 
@@ -142,5 +152,6 @@ class FocusDenialRetry(
 
     fun release() {
         handler.removeCallbacks(retry)
+        handler.removeCallbacks(granted)
     }
 }

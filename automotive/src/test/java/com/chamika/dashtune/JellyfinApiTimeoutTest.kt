@@ -1,7 +1,6 @@
 package com.chamika.dashtune
 
 import kotlinx.coroutines.runBlocking
-import org.jellyfin.sdk.api.client.HttpClientOptions
 import org.jellyfin.sdk.api.client.exception.ApiClientException
 import org.jellyfin.sdk.api.client.extensions.systemApi
 import org.jellyfin.sdk.createJellyfin
@@ -16,7 +15,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import java.net.ServerSocket
-import kotlin.time.Duration.Companion.seconds
 
 /**
  * Pins the HTTP timeout configuration used by DashTuneMusicService (issue #31):
@@ -50,11 +48,7 @@ class JellyfinApiTimeoutTest {
         val api = jellyfin.createApi(
             baseUrl = "http://127.0.0.1:${serverSocket.localPort}",
             accessToken = "test-token",
-            httpClientOptions = HttpClientOptions(
-                connectTimeout = 5.seconds,
-                requestTimeout = 7.seconds,
-                socketTimeout = 7.seconds,
-            )
+            httpClientOptions = PatienceAwareApiClient.STANDARD_OPTIONS
         )
 
         val startMs = System.currentTimeMillis()

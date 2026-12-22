@@ -34,6 +34,7 @@ import com.chamika.dashtune.media.MediaItemFactory.Companion.SHUFFLE_FAVOURITES
 import com.chamika.dashtune.media.MediaItemFactory.Companion.SHUFFLE_LIBRARY
 import com.chamika.dashtune.media.MediaItemFactory.Companion.SHUFFLE_NEW
 import com.chamika.dashtune.FirebaseUtils
+import com.chamika.dashtune.PatientRequests
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -488,7 +489,7 @@ class MediaRepository(
      * else keeps its last good copy: a sync at the start of a drive, while the car's
      * connection is still coming up, must never leave less offline content than it found.
      */
-    suspend fun sync(): Boolean = withContext(Dispatchers.IO) { syncLocked() }
+    suspend fun sync(): Boolean = withContext(Dispatchers.IO + PatientRequests) { syncLocked() }
 
     // Callers include the service's main-thread scope, and the SDK reads response bodies on
     // whichever thread resumes it — a sync started from main failed with
