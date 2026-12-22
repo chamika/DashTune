@@ -52,16 +52,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.Jellyfin
 import org.jellyfin.sdk.api.client.ApiClient
-import org.jellyfin.sdk.api.client.HttpClientOptions
 import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.client.extensions.universalAudioApi
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemFilter
 import org.jellyfin.sdk.model.api.UpdateUserItemDataDto
 import org.jellyfin.sdk.model.serializer.toUUID
-import kotlin.time.Duration.Companion.seconds
 import kotlin.system.exitProcess
 import java.io.File
 import java.util.concurrent.Executors
@@ -318,13 +317,10 @@ class DashTuneMusicService : MediaLibraryService() {
             AccountManager.get(applicationContext)
         )
         // Explicit HTTP timeouts so no single Jellyfin API call can outlive the
-        // session callback timeout guards (issue #31).
-        jellyfinApi = jellyfin.createApi(
-            httpClientOptions = HttpClientOptions(
-                connectTimeout = 5.seconds,
-                requestTimeout = 7.seconds,
-                socketTimeout = 7.seconds,
-            )
+        // session callback timeout guards (issue #31). Only sync gets the longer ones.
+        jellyfinApi = PatienceAwareApiClient(
+            standard = jellyfin.createApi(httpClientOptions = PatienceAwareApiClient.STANDARD_OPTIONS),
+            patient = jellyfin.createApi(httpClientOptions = PatienceAwareApiClient.PATIENT_OPTIONS),
         )
 
         reporter = PlaybackReporter(
@@ -677,7 +673,11 @@ class DashTuneMusicService : MediaLibraryService() {
             prefs = PreferenceManager.getDefaultSharedPreferences(this),
             isSignedIn = { accountManager.isAuthenticated },
             isLibraryReady = { callback.isLibraryReady },
-            sync = { callback.sync() },
+            sync = {
+                // The car can sleep and wake on the same network, with no callback to say so.
+                withContext(Dispatchers.IO) { dropIdleConnections() }
+                callback.sync()
+            },
             onSynced = {
                 mediaLibrarySession.notifyChildrenChanged(ROOT_ID, 4, null)
                 // A successful sync proves the server is reachable again.
@@ -700,6 +700,7 @@ class DashTuneMusicService : MediaLibraryService() {
             override fun onAvailable(network: Network) {
                 Log.i(LOG_TAG, "Network available")
                 FirebaseUtils.safeLog("Network available")
+                dropIdleConnections()
 
                 // A pending network-error retry can fire right away now that connectivity is
                 // back; the runnable no-ops unless the player is idle with an error.
@@ -724,11 +725,24 @@ class DashTuneMusicService : MediaLibraryService() {
             }
 
             override fun onLost(network: Network) {
+                dropIdleConnections()
                 handler.post { networkSync.onLost(network) }
             }
         }
 
         connectivityManager.registerNetworkCallback(networkRequest, networkCallback!!)
+    }
+
+    /**
+     * Closes pooled connections no request is using. One opened before the car slept or changed
+     * network can be dead without the socket knowing, and OkHttp's idle limit does not catch it
+     * because its clock stops while the car sleeps. A request sent on one waits out its timeout.
+     *
+     * Never on the main thread: closing a TLS socket writes to it. The network callbacks run on
+     * ConnectivityManager's own thread.
+     */
+    private fun dropIdleConnections() {
+        okHttpClient.connectionPool.evictAll()
     }
 
     /**

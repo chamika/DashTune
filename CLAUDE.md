@@ -161,9 +161,12 @@ automotive/src/main/java/com/chamika/dashtune/
   after 60s, e.g. a LAN-only travel router, gets a try anyway), when the last
   success is over 6h old and the last attempt over 30 min old. Started from `onAvailable`, every
   car sync failed at the 7s `requestTimeout` (Oct 2026), and since a failure never advanced the
-  timestamp, every mid-drive network flap started another full sync. Waiting for validation is
-  the suspected fix, not a proven one: if syncs still fail ~7s per section after `Network
-  validated: sync triggered`, the request timeout is the cause and sync needs a longer one. It counts a
+  timestamp, every mid-drive network flap started another full sync. Waiting for validation was
+  not enough (Dec 2026: still ~7s failures after `Network validated: sync triggered`), so sync
+  runs under `PatientRequests`, which makes `PatienceAwareApiClient` use a 20s request timeout;
+  every other call keeps 7s. Idle pooled connections are also dropped (`dropIdleConnections`) on
+  network changes and before a scheduled sync, as one from before the car slept may be dead.
+  That is suspected, not proven: ~20s failures would mean the link itself is down. It counts a
   section as synced only if the server answered it, and never syncs Home or the Artists/Albums
   letter indexes (they cannot fail, so they used to pass a sync that reached nothing and the
   cache was wiped). A complete sync replaces the whole cache except `HOME_ID` and

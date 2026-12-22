@@ -11,6 +11,7 @@ import androidx.preference.PreferenceManager
 import com.chamika.dashtune.ApiErrors
 import com.chamika.dashtune.Constants.LOG_TAG
 import com.chamika.dashtune.R
+import com.chamika.dashtune.requestsArePatient
 import com.chamika.dashtune.media.MediaItemFactory.Companion.ALBUMS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.ARTISTS
 import com.chamika.dashtune.media.MediaItemFactory.Companion.BOOKS
@@ -67,6 +68,9 @@ private const val SHUFFLE_MAX_ITEMS = 500
 private const val RADIO_MAX_ITEMS = 200
 private const val REQUEST_HARD_TIMEOUT_MS = 10_000L
 
+/** The same cap for a sync, above the longer request timeout it runs with. */
+private const val PATIENT_REQUEST_HARD_TIMEOUT_MS = 25_000L
+
 /**
  * Children are fetched this many at a time. The SDK's request timeout covers reading the
  * whole body, and a playlist of several hundred tracks in one response does not download
@@ -115,6 +119,8 @@ class JellyfinMediaTree(
         maxRetries: Int = 2,
         block: suspend () -> T
     ): T {
+        val hardTimeoutMs =
+            if (requestsArePatient()) PATIENT_REQUEST_HARD_TIMEOUT_MS else REQUEST_HARD_TIMEOUT_MS
         var lastException: Exception? = null
         repeat(maxRetries + 1) { attempt ->
             try {
@@ -123,8 +129,8 @@ class JellyfinMediaTree(
                 // On IO whatever the caller's dispatcher: the SDK reads the response body on
                 // the thread that resumes it, and session callbacks resume on main.
                 return withContext(Dispatchers.IO) {
-                    withTimeoutOrNull(REQUEST_HARD_TIMEOUT_MS) { block() }
-                } ?: throw TimeoutException("Request timed out after ${REQUEST_HARD_TIMEOUT_MS}ms")
+                    withTimeoutOrNull(hardTimeoutMs) { block() }
+                } ?: throw TimeoutException("Request timed out after ${hardTimeoutMs}ms")
             } catch (e: CancellationException) {
                 // A caller's outer timeout cancelled us — propagate, never retry.
                 throw e
