@@ -41,11 +41,16 @@ class FocusDenialRetryTest {
         )
     }
 
-    /** What ExoPlayer reports when the focus request inside play() is refused. */
+    /**
+     * What ExoPlayer reports when the focus request inside play() is refused. Focus is requested
+     * on the playback thread, so a prepared player says it is playing until the refusal lands.
+     */
     private fun playRefused() {
         retry.onPlayWhenReadyChanged(true, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        retry.onIsPlayingChanged(true)
         nowMs += 5
         retry.onPlayWhenReadyChanged(false, PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+        retry.onIsPlayingChanged(false)
     }
 
     private fun advance(ms: Long) {
@@ -92,6 +97,28 @@ class FocusDenialRetryTest {
     }
 
     @Test
+    fun `playback that lasts earns a later refusal a full set of retries`() {
+        every { player.play() } answers { playRefused() }
+        playRefused()
+        repeat(FocusDenialRetry.MAX_RETRIES - 1) { advance(FocusDenialRetry.RETRY_DELAY_MS) }
+
+        // The last attempt is granted, and playback outlives the window a refusal lands in.
+        every { player.play() } answers {
+            retry.onPlayWhenReadyChanged(true, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            retry.onIsPlayingChanged(true)
+        }
+        advance(FocusDenialRetry.RETRY_DELAY_MS)
+        advance(FocusDenialRetry.DENIAL_WINDOW_MS)
+        verify(exactly = FocusDenialRetry.MAX_RETRIES) { player.play() }
+
+        every { player.play() } answers { playRefused() }
+        player.play()
+        repeat(FocusDenialRetry.MAX_RETRIES + 3) { advance(FocusDenialRetry.RETRY_DELAY_MS) }
+
+        verify(exactly = FocusDenialRetry.MAX_RETRIES * 2 + 1) { player.play() }
+    }
+
+    @Test
     fun `a new tap after giving up gets a fresh set of retries`() {
         every { player.play() } answers { playRefused() }
         playRefused()
@@ -130,7 +157,12 @@ class FocusDenialRetryTest {
         runUntil { exo.playbackState == Player.STATE_READY }
 
         val changes = mutableListOf<Pair<Boolean, Int>>()
+        val playing = mutableListOf<Boolean>()
         exo.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing += isPlaying
+            }
+
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 changes += playWhenReady to reason
             }
@@ -138,7 +170,7 @@ class FocusDenialRetryTest {
         shadowOf(audioManager).setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
 
         exo.play()
-        runUntil { changes.size >= 2 }
+        runUntil { changes.size >= 2 && playing.size >= 2 }
 
         assertEquals(
             listOf(
@@ -147,6 +179,8 @@ class FocusDenialRetryTest {
             ),
             changes
         )
+        // It claims to be playing in between, so isPlaying alone does not prove focus was granted.
+        assertEquals(listOf(true, false), playing)
         exo.release()
     }
 

@@ -266,7 +266,8 @@ automotive/src/main/java/com/chamika/dashtune/
 - A selection that resolves to no tracks fails and calls `sendError` (the head unit shows a
   message) instead of clearing the player and saving an empty queue.
 - `FocusDenialRetry` re-asks a few times when audio focus is refused right at play() (ExoPlayer
-  otherwise drops playWhenReady silently); later focus losses are left alone.
+  otherwise drops playWhenReady silently); later focus losses are left alone. `isPlaying` turns
+  true for a moment before a refusal, so attempts reset only once playback outlasts 500ms.
 - The service's watchdog (`focusRecovery`) re-requests focus after 8s stuck in a transient loss,
   but not while `AudioManager.mode` shows a call (`isCallInProgress`): asking then gives focus up
   for a refusal, and no GAIN follows when the call ends. Its request goes through
